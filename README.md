@@ -47,7 +47,7 @@ SeedBase end-to-end through five tools:
 | Tool | What it does |
 | --- | --- |
 | `list_projects` | List your SeedBase projects (id, name, database type) |
-| `create_project` | Create a new, empty project |
+| `create_project` | Create a project, optionally importing its schema in the same step (no empty project left behind if the import fails) |
 | `import_schema` | Import a schema from SQL DDL (raw `pg_dump --schema-only` works), CSV/JSON or ORM model code |
 | `get_ddl` | Get a project's schema as `CREATE TABLE` statements, per dialect |
 | `generate_test_data` | Generate a fresh FK-consistent dataset and return it as SQL (large results are written to a local file, never truncated) |

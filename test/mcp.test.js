@@ -157,3 +157,65 @@ test("unknown method returns -32601, notifications return null", async () => {
   const none = await handle({ jsonrpc: "2.0", method: "notifications/initialized" });
   assert.equal(none, null);
 });
+
+function recordingHandler(handlerFn) {
+  const calls = [];
+  const client = new SeedbaseClient({
+    token: "dr_sk_test",
+    apiUrl: "https://seedba.se/api/v1",
+    fetch: async (url, init) => {
+      calls.push(`${init?.method || "GET"} ${String(url).replace("https://seedba.se/api/v1", "")}`);
+      const [body, status] = handlerFn(String(url), init?.method || "GET");
+      return jsonResponse(body, status);
+    },
+  });
+  return { handle: createMcpHandler({ client }), calls };
+}
+
+test("create_project with schema imports in one step", async () => {
+  const { handle, calls } = recordingHandler((url, method) => {
+    if (url.endsWith("/import/")) return [{ summary: { table_count: 3, fk_count: 2 } }, 200];
+    return [{ id: PROJECT_ID, name: "Shop", db_type: "postgresql" }, 201];
+  });
+  const res = await handle({
+    jsonrpc: "2.0", id: 11, method: "tools/call",
+    params: { name: "create_project", arguments: { name: "Shop", schema: "CREATE TABLE a (id int);" } },
+  });
+  assert.equal(res.result.isError, undefined);
+  assert.match(res.result.content[0].text, /Created project 'Shop'[\s\S]*3 tables, 2 foreign keys/);
+  assert.deepEqual(calls, ["POST /datasets/", `POST /datasets/${PROJECT_ID}/import/`]);
+});
+
+test("create_project with failing schema deletes the empty project", async () => {
+  const { handle, calls } = recordingHandler((url, method) => {
+    if (url.endsWith("/import/")) return [{ detail: "Found 14 CREATE TABLE statements but could not parse any of them." }, 400];
+    if (method === "DELETE") return ["", 204];
+    return [{ id: PROJECT_ID, name: "Shop" }, 201];
+  });
+  const res = await handle({
+    jsonrpc: "2.0", id: 12, method: "tools/call",
+    params: { name: "create_project", arguments: { name: "Shop", schema: "CREATE TABLE broken" } },
+  });
+  assert.equal(res.result.isError, true);
+  assert.match(res.result.content[0].text, /no project was created: Found 14 CREATE TABLE/);
+  assert.equal(calls.at(-1), `DELETE /datasets/${PROJECT_ID}/`);
+});
+
+test("import_schema failure tells the agent to retry on the same project", async () => {
+  const { handle } = recordingHandler(() => [{ detail: "could not parse" }, 400]);
+  const res = await handle({
+    jsonrpc: "2.0", id: 13, method: "tools/call",
+    params: { name: "import_schema", arguments: { project: PROJECT_ID, content: "CREATE TABLE x" } },
+  });
+  assert.equal(res.result.isError, true);
+  assert.match(res.result.content[0].text, /could not parse The project is unchanged\. Retry import_schema/);
+});
+
+test("project limit 403 carries the pricing hint", async () => {
+  const { handle } = recordingHandler(() => [{ detail: "Project limit reached for current plan." }, 403]);
+  const res = await handle({
+    jsonrpc: "2.0", id: 14, method: "tools/call",
+    params: { name: "create_project", arguments: { name: "Second" } },
+  });
+  assert.match(res.result.content[0].text, /Project limit reached for current plan\. Pro raises this limit: seedbase\.dev\/pricing/);
+});

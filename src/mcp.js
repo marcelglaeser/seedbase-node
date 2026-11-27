@@ -52,11 +52,20 @@ export const TOOLS = [
   },
   {
     name: "create_project",
-    description: "Create a new, empty SeedBase project. Use import_schema afterwards to add the schema.",
+    description:
+      "Create a new SeedBase project. Pass the schema (DDL or ORM code) in `schema` to create and import in one step: if the import fails, no project is left behind. Without `schema` the project is empty; then call import_schema next. The Free plan allows only one project, so prefer retrying import_schema on an existing empty project over creating another one.",
     inputSchema: {
       type: "object",
       properties: {
         name: { type: "string", description: "Project name" },
+        schema: {
+          type: "string",
+          description: "Optional schema source to import right away (same formats as import_schema)",
+        },
+        format: {
+          type: "string",
+          description: "Optional format hint for `schema` (sql, prisma, django, …). Auto-detected when omitted.",
+        },
         db_type: {
           type: "string",
           enum: ["postgresql", "mysql", "sqlite", "mssql"],
@@ -87,6 +96,19 @@ export const TOOLS = [
     },
   },
 ];
+
+function importSummary(result) {
+  const summary = result?.summary || {};
+  const tableCount = summary.table_count ?? Object.keys(result?.schema?.tables || {}).length;
+  const fkCount = summary.fk_count ?? (result?.schema?.foreign_keys || []).length;
+  const warnings = (result?.warnings || [])
+    .map((w) => (typeof w === "string" ? w : w?.message))
+    .filter(Boolean);
+  const lines = [`Imported schema: ${tableCount} tables, ${fkCount} foreign keys.`];
+  for (const w of warnings) lines.push(`Warning: ${w}`);
+  lines.push("Next: call generate_test_data to produce SQL INSERTs.");
+  return lines.join("\n");
+}
 
 async function resolveProjectId(client, ref) {
   const wanted = String(ref || "").trim();
@@ -159,11 +181,20 @@ async function callTool(client, name, args) {
     if (!projectName) {
       throw new Error("name is required");
     }
+    const schema = String(args.schema || "").trim();
     const project = await client.createProject(projectName, { dbType: args.db_type || null });
-    return textResult(
-      `Created project '${project.name}' (id: ${project.id}, db: ${project.db_type || "postgresql"}). ` +
-        "Next: call import_schema with your DDL.",
-    );
+    const created = `Created project '${project.name}' (id: ${project.id}, db: ${project.db_type || "postgresql"}).`;
+    if (!schema) {
+      return textResult(`${created} Next: call import_schema with your DDL.`);
+    }
+    let result;
+    try {
+      result = await client.importSchema(project.id, schema, { format: args.format || null });
+    } catch (err) {
+      await client.deleteProject(project.id).catch(() => undefined);
+      throw new Error(`Schema import failed, so no project was created: ${err.message}`);
+    }
+    return textResult(`${created}\n${importSummary(result)}`);
   }
 
   if (name === "import_schema") {
@@ -172,17 +203,16 @@ async function callTool(client, name, args) {
     if (!content) {
       throw new Error("content is required (e.g. CREATE TABLE statements)");
     }
-    const result = await client.importSchema(projectId, content, { format: args.format || null });
-    const summary = result?.summary || {};
-    const tableCount = summary.table_count ?? Object.keys(result?.schema?.tables || {}).length;
-    const fkCount = summary.fk_count ?? (result?.schema?.foreign_keys || []).length;
-    const warnings = (result?.warnings || [])
-      .map((w) => (typeof w === "string" ? w : w?.message))
-      .filter(Boolean);
-    const lines = [`Imported schema: ${tableCount} tables, ${fkCount} foreign keys.`];
-    for (const w of warnings) lines.push(`Warning: ${w}`);
-    lines.push("Next: call generate_test_data to produce SQL INSERTs.");
-    return textResult(lines.join("\n"));
+    let result;
+    try {
+      result = await client.importSchema(projectId, content, { format: args.format || null });
+    } catch (err) {
+      throw new Error(
+        `${err.message} The project is unchanged. Retry import_schema on this same project ` +
+          "(do not create a new one, the Free plan allows only one project).",
+      );
+    }
+    return textResult(importSummary(result));
   }
 
   throw new Error(`Unknown tool '${name}'`);
@@ -198,7 +228,7 @@ export function createMcpHandler({ client }) {
       return respond({
         protocolVersion: params?.protocolVersion || PROTOCOL_FALLBACK,
         capabilities: { tools: {} },
-        serverInfo: { name: "seedbase", version: "0.4.0" },
+        serverInfo: { name: "seedbase", version: "0.5.0" },
       });
     }
     if (method === "notifications/initialized" || method === "notifications/cancelled") {

@@ -115,7 +115,14 @@ function httpErrorMessage(code, text) {
     }
   }
   if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed) && parsed.detail) {
-    return String(parsed.detail);
+    const detail = String(parsed.detail);
+    if (parsed.upgrade === true) {
+      return `${detail} Upgrade to Pro to unlock this export format: seedbase.dev/pricing`;
+    }
+    if (code === 403 && /limit/i.test(detail)) {
+      return `${detail} Pro raises this limit: seedbase.dev/pricing`;
+    }
+    return detail;
   }
   let snippet;
   if (
@@ -252,6 +259,10 @@ export class SeedbaseClient {
     const payload = { name };
     if (dbType) payload.db_type = dbType;
     return this._request("POST", "/datasets/", { payload });
+  }
+
+  async deleteProject(projectId) {
+    return this._request("DELETE", `/datasets/${encodeURIComponent(projectId)}/`);
   }
 
   async importSchema(projectId, content, { format = null } = {}) {
